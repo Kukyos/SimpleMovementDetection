@@ -1,4 +1,8 @@
+data/
+clips/
+out/
 *.pt
-__pycache__/
 *.mp4
+__pycache__/
+runs/
 *.avi

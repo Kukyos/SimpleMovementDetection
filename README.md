@@ -1,21 +1,103 @@
 # SimpleMovementDetection
 
-Red light / green light style movement detection. A person gets a box only once they actually move.
+Red light / green light movement detection. Nothing is marked until it actually moves. Then it
+turns **green** while moving and **red** once it stops.
+
+Two modes, which can run at the same time:
+
+- **people**: segments and tracks every person with body-shaped masks (YOLO11m-seg).
+- **objects**: tracks movable things (train, car, bus, truck, bike...) the same way, and draws
+  immovable things (street light, traffic light, sign, hydrant) in blue as STATIC
+  (YOLOv8m trained on Open Images). A STATIC thing that "moves" is counted as a false alarm.
+- **both** (default): the two models run in parallel threads on every frame, and their results
+  are drawn on one picture.
 
 ## Run
 
 ```
 pip install -r requirements.txt
-python motion_yolo.py clip.mp4     # no argument = webcam, press q to quit
+python motion_yolo.py clip.mp4                       # both modes, live window (q quits)
+python motion_yolo.py 0 --mode people                # webcam, people only
+python motion_yolo.py clip.mp4 --mode objects --out out.mp4   # render to a file
 ```
 
-The YOLO model (`yolo11s.pt`) downloads automatically on first run. A GPU is used if available.
+Models download automatically on first run. A GPU is used if available (about 25 fps for people
+on an RTX 4060 laptop, 10-16 fps for both modes). Useful flags: `--imgsz` (input size, defaults to
+the video's own width), `--no-cam` (turn off shake compensation), `--shape-change` (pose
+sensitivity), `--log file.csv` (write every track per frame).
+
+## How it decides "moved"
+
+Every track remembers where it last stood still. It counts as moved when, for 2 frames in a row:
+
+1. **2+ box edges shifted more than 8% of its own height.** That's relative, so near and far are
+   judged alike. If the box is cut off by the frame edge (a long train), one edge is enough.
+2. **or new body area appeared outside its resting shape.** The mask is drawn into a fixed grid,
+   and if more than 50% new area appears, an arm moved inside the same box. Only *added*
+   area counts: someone walking in front of you removes area, and that used to be the top
+   false alarm in crowds.
+
+Before comparing, the resting positions are shifted by the **camera's own motion**. That motion
+is estimated from background corners (optical flow + RANSAC, with tracked objects masked out),
+so a shaky or panning camera doesn't make everyone "move". A track only turns red after
+**1 second** with no real move, which stops green/red flicker.
+
+## Accuracy (measured, not guessed)
+
+`movement_eval.py` scores MOVING/STILL against the hand-annotated tracks of MOT20-02
+(a crowded station, 750 frames). The truth is *walking* = the annotated box centre travelled
+>10% of the person's height in the last second, *standing* = <4%.
+
+The headline number is **balanced accuracy**, (walkers caught + standers left alone) / 2. Plain
+F1 is useless on this clip: almost everyone is walking (about 15,700 walking vs only about 470
+standing person-frames), so a "detector" that calls everyone MOVING already gets F1 0.98.
+
+| version | balanced acc. | walkers caught | standing left alone | person-frames never detected |
+|---|---|---|---|---|
+| trivial: call everyone MOVING | 0.50 | 1.00 | 0.00 | - |
+| old: yolo11s-seg, 640 px, box test, no camera fix | 0.77 | 0.91 | 0.63 | 7,557 |
+| yolo11m-seg, 1280 px, box test | **0.90** | 0.92 | **0.88** | 3,807 |
+| + pose test (mask overlap 25%) | 0.65 | 0.97 | 0.34 | 3,807 |
+| same, camera fix off | 0.61 | 0.98 | 0.25 | 3,807 |
+| + native 1920 px | 0.69 | 0.99 | 0.40 | 2,019 |
+| 1920 px, pose test counts only *added* area (25%) | 0.84 | 0.96 | 0.71 | 2,019 |
+| **default now: same, 50% threshold** | **0.85** | 0.95 | 0.75 | **2,019** |
+| 1920 px, box test only | 0.85 | 0.95 | 0.76 | 2,019 |
+
+What the numbers say:
+
+- **The trade-off is resolution.** 1280 px judges the people it finds best (0.90), but 1920 px
+  finds about 1,800 more person-frames in the crowd and then judges them slightly worse (0.85).
+  The extra people it finds are small and half hidden, and their boxes jitter. The default is
+  native resolution. Pass `--imgsz 1280` if false alarms matter more than finding everyone.
+- **The first pose test was a mistake in crowds.** Mask overlap flagged a standing person every
+  time someone walked past them (0.40). Counting only added area fixed that, and at 50% it ties
+  box-only. The pose test exists for close-up gestures (the webcam game), and MOT20 can't measure
+  that, so it is kept as a tie, not a proven win.
+- **Only about 470 standing person-frames were judged**, so differences of a few points between rows
+  are a handful of people. Treat them as rough.
+- **Camera compensation is unproven.** MOT20-02 has a static camera. Turning it off there scored
+  slightly *worse* on standing people (0.25 vs 0.34), but we have no ground truth for handheld
+  footage, where it's meant to help (the Kolkata clip's camera travelled 17,000 px).
+
+Dataset choice, dataset statistics and detection accuracy per class are in [DATASETS.md](DATASETS.md).
 
 ## Files
 
-- `motion_yolo.py` - main version. YOLO detects and tracks people (ByteTrack). A person counts as
-  moving when 2+ box edges shift more than `MOVE_RATIO` (8%) of their own height, so near and far
-  people are judged the same. Green = moving, red = stopped after moving.
-- `motion.py` - first, simpler version using OpenCV background subtraction (no AI model).
-  Works on clean footage, noisy on real outdoor CCTV.
-- `test_tracker.py` - checks the tracker logic in `motion.py` with fake boxes.
+- `motion_yolo.py`: main program (both modes, camera compensation, movement logic).
+- `get_datasets.py`: downloads the Open Images movable / immovable subsets in YOLO format.
+- `data_report.py`: dataset statistics + model accuracy → `docs/data_stats.md` and montages.
+- `movement_eval.py`: scores MOVING/STILL against MOT20 ground truth.
+- `test_mover.py`: self-check of the movement + camera logic (`python test_mover.py`, no model needed).
+- `motion.py` + `test_tracker.py`: first, simpler version using OpenCV background subtraction (no AI model).
+
+Mask style borrowed from [chrisoh-zip/instance-segmentation](https://github.com/chrisoh-zip/instance-segmentation).
+
+## Known limits
+
+- Very crowded scenes: people who are more than half hidden are mostly missed (recall around 0.3).
+- Street lights are hard to detect (recall 0.21) because they're thin and tiny. Fine-tuning on the
+  Open Images subset is the next step if lamp posts matter.
+- A train that fills the entire frame isn't recognised as a train (handheld Kolkata clip).
+- On the level-crossing clip, STATIC things registered 87 frames of false "movement" out of 1,683.
+  The cause isn't investigated yet. Logging static tracks with `--log` would be the first step.
