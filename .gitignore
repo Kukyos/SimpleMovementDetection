@@ -13,3 +13,4 @@ settings.json
 studio.ico
 *.spec
 release/
+.venv5/
