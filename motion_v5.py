@@ -26,7 +26,7 @@ import onnxruntime as ort
 import motion_v3
 import motion_v4
 from motion_v3 import WORN, Everything
-from motion_yolo import Mover
+from motion_yolo import CameraMotion, Mover
 
 MODELS = os.path.join(motion_v4.BASE, "models", "onnx")
 GPU = threading.Lock()   # DirectML fails when two threads run models at the same moment; pre/post-processing stays parallel
@@ -216,8 +216,26 @@ class Depth:
         return np.clip((d - lo) / (hi - lo + 1e-6), 0, 1)
 
 
+class SteadyCamera(CameraMotion):
+    """v2's camera-motion estimate with a dead zone. On a still camera, big things moving through the
+    background (a barrier arm, a train) make the estimate wobble by fractions of a pixel; added up
+    over hundreds of frames, that dragged still things' resting boxes until they "moved". Under half a
+    pixel of shift (and 0.1% of zoom or turn) now counts as no camera motion. Real shake and pans
+    are far larger. ponytail: a pan slower than 0.5 px per frame (15 px/s) isn't compensated."""
+
+    def __call__(self, frame, boxes):
+        A = super().__call__(frame, boxes)
+        if np.abs(A[:, 2]).max() < 0.5 and np.abs(A[:, :2] - np.eye(2)).max() < 1e-3:
+            return np.eye(2, 3)
+        return A
+
+
 class Engine(motion_v4.Engine):
     """v4's engine with the PyTorch parts swapped out: detection, tracking and depth."""
+
+    def __init__(self, settings, fps=30.0):
+        super().__init__(settings, fps)
+        self.camera = SteadyCamera()
 
     def model(self, key):
         if key not in self.models:
@@ -227,7 +245,10 @@ class Engine(motion_v4.Engine):
             m.net = Yolo("yolo11m-seg.onnx" if people else "yolov8m-oiv7.onnx")
             wanted = (lambda n: n == "person") if people else (lambda n: n not in WORN and not n.startswith("Human"))
             m.classes = np.array([i for i, n in m.net.names.items() if wanted(n)])
-            m.tracker = Tracker()
+            # remember an unseen thing for 3 s: forgetting sooner made a sign that flickered out of
+            # detection come back as "new", and things new at the frame edge count as moving
+            # (fixed things shown MOVING on the crossing clip: 248 frames at 1 s, 120 at 3 s; v4: 146)
+            m.tracker = Tracker(max_age=round(3 * self.fps))
             self.models[key] = m
         return self.models[key]
 

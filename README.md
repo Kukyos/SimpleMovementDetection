@@ -46,23 +46,24 @@ GitHub, One Dark, Nord and Gruvbox.
 
 **Windows app (easiest)**
 
-1. Open the [latest release](https://github.com/Kukyos/SimpleMovementDetection/releases/latest) and download **all** the
-   `MotionStudio-windows.7z.00x` parts (5 files, 2.1 GB in total) into one folder. They are split because GitHub limits file size.
-2. Right-click `MotionStudio-windows.7z.001` → **7-Zip → Extract here** (free: [7-zip.org](https://www.7-zip.org/)).
-   Only open the `.001` part; 7-Zip joins the rest by itself.
-3. Open the `MotionStudio` folder and run **`MotionStudio.exe`**.
-   Windows may say "Windows protected your PC" because the app isn't signed: click **More info → Run anyway**.
+1. Download **`MotionStudio-v5-setup.exe`** (210 MB) from the [latest release](https://github.com/Kukyos/SimpleMovementDetection/releases/latest).
+2. Run it. It installs for your user only, so no administrator password is needed, and adds Motion
+   Studio to the Start menu. Windows may say "Windows protected your PC" because the app isn't signed:
+   click **More info → Run anyway**.
+3. Uninstall any time from **Settings → Apps**.
 
-Needs Windows 10/11 (64-bit). An **NVIDIA graphics card** with an up-to-date driver makes it fast
-(about 7-14 frames per second on an RTX 4060 laptop). Without one it still runs on the processor, but at about 1 frame per second.
-The first video takes about 20 seconds to start while the models load.
+Needs Windows 10/11 (64-bit). Any **DirectX 12 graphics card** makes it fast: NVIDIA, AMD or Intel.
+That's about 15 frames per second on an RTX 4060 laptop; only NVIDIA has been tested so far. Without
+a graphics card it runs on the processor at under 1 frame per second. The first video takes a few
+seconds to start while the models load.
 
 **From source (any OS)**
 
 ```
-pip install -r requirements.txt     # NVIDIA GPU: install CUDA torch first, see requirements.txt
-python motion_studio.py             # the app
-python motion_v4.py clip.mp4        # no app, just a video window (q quits)
+pip install numpy opencv-python PySide6-Essentials onnxruntime-directml   # v5: no PyTorch
+python export_onnx.py               # once, needs the v4 requirements (requirements.txt) to export the models
+python studio_v5.py                 # the app
+python motion_v5.py clip.mp4        # no app, just a video window (q quits)
 ```
 
 ## How to use
@@ -194,11 +195,33 @@ Each upgrade is a separate file and a git tag, so older versions stay runnable f
 | v2 | `motion_yolo.py` | People and objects modes in parallel. Nothing drawn until it moves. Measured on MOT20. |
 | v3 | `motion_v3.py` | Boxes everything from the first frame. Things entering from the edge are moving at once. |
 | v4 | `motion_v4.py` + `motion_studio.py` | Depth meter, connected parts grouped, desktop app with webcam, phone and CCTV input. |
+| v5 | `motion_v5.py` + `studio_v5.py` | Same app without PyTorch: models on ONNX Runtime + DirectML (any DX12 GPU), own tracker. 210 MB installer instead of a 4 GB folder. |
+
+**v4 vs v5, measured with `bench_versions.py`:**
+
+| | v4 (PyTorch) | v5 (ONNX Runtime) |
+|---|---|---|
+| Download | 2.1 GB archive (4 GB unpacked) | **210 MB installer** (460 MB installed) |
+| App build time | ~15 min | **~1.5 min** |
+| Speed, level-crossing clip | 11.7 fps | **15.0 fps** |
+| People MOVING/STILL on MOT20-02 (balanced accuracy) | 0.82 | 0.81 (same within noise) |
+| Frames where a fixed thing (tree, sign, light) shows MOVING, crossing clip | 146 | **120** |
+
+What changed under the hood: the three models are exported to ONNX (`export_onnx.py`) with the
+best-class pick done on the GPU, input sizes are fixed per video (DirectML runs 2.5x faster that way),
+tracking is a small ByteTrack-style tracker with box smoothing, and camera motion under half a pixel
+is ignored (on a still camera it made fixed things drift into "moving").
 
 <details>
 <summary>Developer notes: building, tests, files</summary>
 
-**Build the Windows app:** `.\build_studio.ps1` (about 15 min, output `dist\MotionStudio\`, about 4 GB
+**Build the Windows app (v5):** `python export_onnx.py` once (needs the v4 environment), then
+`.\build_v5.ps1`. It makes a torch-free `.venv5`, builds `dist\v5\MotionStudio\` and the installer
+`release\MotionStudio-v5-setup.exe` in about 1.5 minutes. `.\build_v5.ps1 -CodeOnly` copies code changes
+into the built app. `python bench_versions.py v4` / `.venv5\Scripts\python bench_versions.py v5`
+compares the two versions. `python test_v5.py` checks the tracker.
+
+**Build the Windows app (v4):** `.\build_studio.ps1` (about 15 min, output `dist\MotionStudio\`, about 4 GB
 because of CUDA). The app's own `.py` files are not frozen: they run from `dist\MotionStudio\app\`, so
 after a code change `.\build_studio.ps1 -CodeOnly` updates the build in under a second. A full rebuild
 is only needed when a library changes. `MotionStudio.exe --check` loads every model once and writes

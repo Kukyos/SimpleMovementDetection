@@ -14,3 +14,4 @@ studio.ico
 *.spec
 release/
 .venv5/
+build/
