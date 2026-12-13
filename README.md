@@ -12,7 +12,33 @@ Two modes, which can run at the same time:
 - **both** (default): the two models run in parallel threads on every frame, and their results
   are drawn on one picture.
 
-## Run
+## Versions
+
+Each upgrade is a separate file and a git tag, so older versions stay runnable for comparison.
+
+| version | file | what it does |
+|---|---|---|
+| v1 | `motion.py` | OpenCV background subtraction, no AI model. Noisy outdoors. |
+| v2 | `motion_yolo.py` | people + objects modes in parallel. Nothing is drawn until it moves. Measured on MOT20. |
+| v3 | `motion_v3.py` | **boxes everything from the first frame** (grey), then green when it moves, red when it stops. Anything that comes in from the frame edge is green from its first frame. |
+
+v3 details:
+- People use the YOLO11m-seg model. Everything else uses the 600-class Open Images model, minus
+  body parts and clothing (those belong to the person). Overlapping duplicate boxes are merged.
+- "Came in" = first seen after the first half second **and** touching the frame edge.
+  Something appearing mid-frame (out of a door, a flickery detection) starts grey until it really moves.
+- If something counted as "came in" never makes a real move of its own, it's a late detection
+  of a thing that sat at the edge all along (a window, a parked car). It falls back to grey after
+  1 s, not red.
+- Movement rules, camera fix and drawing are reused unchanged from v2.
+- `python test_v3.py` checks these rules.
+
+```
+python motion_v3.py clip.mp4               # live window
+python motion_v3.py clip.mp4 --out v3.mp4  # render to file
+```
+
+## Run (v2)
 
 ```
 pip install -r requirements.txt
@@ -84,7 +110,8 @@ Dataset choice, dataset statistics and detection accuracy per class are in [DATA
 
 ## Files
 
-- `motion_yolo.py`: main program (both modes, camera compensation, movement logic).
+- `motion_v3.py` + `test_v3.py`: v3 (box everything, entering = moving).
+- `motion_yolo.py`: v2 (both modes, camera compensation, movement logic).
 - `get_datasets.py`: downloads the Open Images movable / immovable subsets in YOLO format.
 - `data_report.py`: dataset statistics + model accuracy → `docs/data_stats.md` and montages.
 - `movement_eval.py`: scores MOVING/STILL against MOT20 ground truth.
@@ -98,6 +125,9 @@ Mask style borrowed from [chrisoh-zip/instance-segmentation](https://github.com/
 - Very crowded scenes: people who are more than half hidden are mostly missed (recall around 0.3).
 - Street lights are hard to detect (recall 0.21) because they're thin and tiny. Fine-tuning on the
   Open Images subset is the next step if lamp posts matter.
-- A train that fills the entire frame isn't recognised as a train (handheld Kolkata clip).
+- A train that fills the entire frame isn't recognised as a train (handheld Kolkata clip). On the
+  crossing clip the detector loses the train for stretches while it spans the full width, in v2 and v3.
+- v3 also boxes object parts (wheels, number plates) as their own things, because it boxes everything.
+- v3 only boxes things in its 600 classes. Something unknown that moves gets no box.
 - On the level-crossing clip, STATIC things registered 87 frames of false "movement" out of 1,683.
   The cause isn't investigated yet. Logging static tracks with `--log` would be the first step.
