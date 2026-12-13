@@ -47,7 +47,7 @@ GitHub, One Dark, Nord and Gruvbox.
 **Windows app (easiest)**
 
 1. Open the [latest release](https://github.com/Kukyos/SimpleMovementDetection/releases/latest) and download **all** the
-   `MotionStudio-windows.7z.00x` parts into one folder. They are split because GitHub limits file size.
+   `MotionStudio-windows.7z.00x` parts (5 files, 2.1 GB in total) into one folder. They are split because GitHub limits file size.
 2. Right-click `MotionStudio-windows.7z.001` → **7-Zip → Extract here** (free: [7-zip.org](https://www.7-zip.org/)).
    Only open the `.001` part; 7-Zip joins the rest by itself.
 3. Open the `MotionStudio` folder and run **`MotionStudio.exe`**.
