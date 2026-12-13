@@ -22,6 +22,34 @@ Each upgrade is a separate file and a git tag, so older versions stay runnable f
 | v2 | `motion_yolo.py` | people + objects modes in parallel. Nothing is drawn until it moves. Measured on MOT20. |
 | v3 | `motion_v3.py` | **boxes everything from the first frame** (grey), then green when it moves, red when it stops. Anything that comes in from the frame edge is green from its first frame. |
 
+| v4 | `motion_v4.py` + `motion_studio.py` | v3 + **depth meter** and **connected parts grouped** (wheels into the bicycle, plates into the car), all settings live in a desktop app. |
+
+## Motion Studio (v4 desktop app)
+
+`python motion_studio.py`, or build a standalone Windows app with `.\build_studio.ps1`
+(output: `dist\MotionStudio\MotionStudio.exe`, models included, about 4 GB because of CUDA, ~15 min).
+The app's own `.py` files are not frozen into the exe: they run from `dist\MotionStudio\app\`, so after
+a code change `.\build_studio.ps1 -CodeOnly` updates the built app in under a second. A full rebuild
+is only needed when a library changes. `MotionStudio.exe --check` loads every model once and writes
+`check.log` with every failure, not just the first.
+
+Open a video, the webcam, or drop a file onto the window. Every setting applies while the video
+plays and is saved automatically. Settings that aren't obvious have a small animated picture
+showing what they do.
+
+Themes (Settings → Look): Catppuccin Mocha (default) and Latte, Dracula, Tokyo Night, GitHub Dark
+and Light, One Dark, Nord, Gruvbox Dark, using each theme's official colours. These are among the
+most-installed editor themes. Picking a theme also gives the video boxes that theme's
+green/red/grey, which you can still override with the colour buttons.
+
+How depth is used: Depth Anything V2 Small gives every pixel a near/far value. A box counts as a
+**part** of a bigger box when it sits mostly inside it (70% by default) **and** is at about the
+same depth (within 0.25 on a 0-1 scale). So a bicycle's wheels join the bicycle, but a car parked
+in front of a building does not join the building. People are never parts, and a part that moved on
+its own never joins something that never moved (a car passing a building). A moving part makes
+its whole thing green. Turn "Group parts into one thing" off to box every part separately.
+The depth meter is the bar beside each box: fuller = closer. `python test_v4.py` checks the grouping rules.
+
 v3 details:
 - People use the YOLO11m-seg model. Everything else uses the 600-class Open Images model, minus
   body parts and clothing (those belong to the person). Overlapping duplicate boxes are merged.
@@ -110,6 +138,8 @@ Dataset choice, dataset statistics and detection accuracy per class are in [DATA
 
 ## Files
 
+- `motion_studio.py` + `build_studio.ps1`: the desktop app and its Windows build.
+- `motion_v4.py` + `test_v4.py`: v4 (depth, part grouping, `Settings`). Also runs on its own: `python motion_v4.py clip.mp4 --settings settings.json`.
 - `motion_v3.py` + `test_v3.py`: v3 (box everything, entering = moving).
 - `motion_yolo.py`: v2 (both modes, camera compensation, movement logic).
 - `get_datasets.py`: downloads the Open Images movable / immovable subsets in YOLO format.
@@ -128,6 +158,8 @@ Mask style borrowed from [chrisoh-zip/instance-segmentation](https://github.com/
 - A train that fills the entire frame isn't recognised as a train (handheld Kolkata clip). On the
   crossing clip the detector loses the train for stretches while it spans the full width, in v2 and v3.
 - v3 also boxes object parts (wheels, number plates) as their own things, because it boxes everything.
+- v4 depth is relative (near/far within each frame), not metres. Depth costs speed: about 7 fps
+  for everything on the RTX 4060 laptop; raise "Measure depth every" to speed up.
 - v3 only boxes things in its 600 classes. Something unknown that moves gets no box.
 - On the level-crossing clip, STATIC things registered 87 frames of false "movement" out of 1,683.
   The cause isn't investigated yet. Logging static tracks with `--log` would be the first step.

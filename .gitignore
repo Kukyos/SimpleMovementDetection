@@ -6,3 +6,9 @@ out/
 __pycache__/
 runs/
 *.avi
+models/
+build/
+dist/
+settings.json
+studio.ico
+*.spec
