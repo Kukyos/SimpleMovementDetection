@@ -5,9 +5,12 @@ Run: python motion_studio.py        Build the .exe: see build_studio.ps1
 """
 import math
 import os
+import re
 import sys
+import threading
 import time
 import traceback
+from urllib.parse import quote
 
 for _n in ("stdout", "stderr"):   # the windowed .exe has no console; model loaders print progress bars
     if getattr(sys, _n) is None:
@@ -16,9 +19,10 @@ for _n in ("stdout", "stderr"):   # the windowed .exe has no console; model load
 import cv2
 from PySide6.QtCore import QPointF, QRectF, QStandardPaths, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QColorDialog, QFileDialog,
-                               QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea,
-                               QSizePolicy, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QColorDialog, QComboBox, QDialog,
+                               QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout,
+                               QWidget)
 
 from motion_v4 import Engine, Settings
 
@@ -81,6 +85,16 @@ QSlider::handle:horizontal:focus {{ background: {ACCENT}; }}
 #brand {{ font-family: '{HEAD}'; font-size: 20px; }}
 #status {{ color: {MUTED}; font-size: 12px; }}
 #row {{ border-top: 1px solid {LINE}; }}
+QDialog {{ background: {PANEL}; }}
+QLineEdit, QComboBox {{ background: {SUNK}; border: 1px solid {LINE}; border-radius: 6px; padding: 6px 8px;
+                       selection-background-color: {ACCENT}; }}
+QLineEdit:focus, QComboBox:focus {{ border-color: {ACCENT}; }}
+QComboBox QAbstractItemView {{ background: {PANEL}; border: 1px solid {LINE}; selection-background-color: {RAISED}; }}
+QMenu {{ background: {PANEL}; border: 1px solid {LINE}; padding: 6px; }}
+QMenu::item {{ padding: 7px 22px 7px 14px; border-radius: 4px; }}
+QMenu::item:selected {{ background: {RAISED}; }}
+QMenu::separator {{ height: 1px; background: {LINE}; margin: 5px 8px; }}
+QPushButton::menu-indicator {{ width: 0; }}
 """
 
 
@@ -526,34 +540,273 @@ class Worker(QThread):
                 self.writer.release()
 
     def play(self):
-        cap = cv2.VideoCapture(self.source)
-        if not cap.isOpened():
-            self.status.emit(f"Can't open {self.source}. Try another file or camera.")
-            return
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30
+        live, what = is_live(self.source), describe(self.source, self.s.cameras)
+        self.status.emit(f"Connecting to {what}…")
+        if live:
+            feed = Latest(self.source)
+            t = time.time()
+            while feed.frame is None and self.running and time.time() - t < 15:
+                self.msleep(50)
+            if feed.frame is None:
+                feed.alive = False
+                self.status.emit(f"No picture from {what}. {no_picture_help(self.source)}")
+                return
+            fps = 10.0   # replaced by the measured detection speed: live frames are dropped to stay current
+        else:
+            cap = cv2.VideoCapture(self.source)
+            if not cap.isOpened():
+                self.status.emit(f"Can't open {what}. Is it a video file?")
+                return
+            fps = cap.get(cv2.CAP_PROP_FPS) or 30
         self.status.emit("Loading models (first time takes a moment)…")
         eng = Engine(self.s, fps)
-        while self.running:
-            if self.paused:
-                self.msleep(30)
+        try:
+            while self.running:
+                if self.paused:
+                    self.msleep(30)
+                    continue
+                t0 = time.time()
+                if live:
+                    img = feed.take()
+                    if img is None:
+                        if feed.lost:
+                            self.status.emit(f"Lost {what}, reconnecting…")
+                        self.msleep(10)
+                        continue
+                else:
+                    ok, img = cap.read()
+                    if not ok:
+                        self.status.emit("Finished. Open another video or press Play to restart.")
+                        break
+                frame, st = eng.process(img)
+                if live:   # "1 s still" must mean 1 s of real time at whatever speed detection runs
+                    eng.fps = 0.9 * eng.fps + 0.1 / max(time.time() - t0, 1e-3)
+                if self.rec_path:
+                    if self.writer is None:
+                        self.writer = cv2.VideoWriter(self.rec_path, cv2.VideoWriter_fourcc(*"mp4v"),
+                                                      round(eng.fps, 1), frame.shape[1::-1])
+                    self.writer.write(frame)
+                elif self.writer is not None:
+                    self.writer.release()
+                    self.writer = None
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                self.frame.emit(QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format_RGB888).copy(), st)
+                if not live:
+                    self.msleep(max(0, int((1 / fps - (time.time() - t0)) * 1000)))   # no faster than real time
+        finally:
+            if live:
+                feed.alive = False
+            else:
+                cap.release()
+
+
+# ---------------------------------------------------------------- cameras
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")   # RTSP over Wi-Fi: TCP drops fewer frames
+
+BRANDS = {   # RTSP path of the main stream, by CCTV brand
+    "Hikvision": "/Streaming/Channels/101",
+    "Dahua / Amcrest": "/cam/realmonitor?channel=1&subtype=0",
+    "Reolink": "/h264Preview_01_main",
+    "TP-Link Tapo": "/stream1",
+    "Uniview": "/media/video1",
+    "Other (type the path)": "",
+}
+
+
+def camera_url(kind, ip, port="", user="", password="", path=""):
+    """phone = the Android 'IP Webcam' app, cctv = RTSP camera/recorder, link = a full address as typed."""
+    ip = ip.strip()
+    if kind == "phone":
+        return f"http://{ip}:{port or 8080}/video"
+    if kind == "cctv":
+        auth = f"{quote(user, safe='')}:{quote(password, safe='')}@" if user else ""
+        path = path.strip()
+        return f"rtsp://{auth}{ip}:{port or 554}{'' if not path or path.startswith('/') else '/'}{path}"
+    return ip
+
+
+def hide_password(url):
+    return re.sub(r"(://[^:/@]+:)[^@]*@", r"\1•••@", url)
+
+
+def is_live(source):
+    return isinstance(source, int) or "://" in str(source)
+
+
+def describe(source, cameras=()):
+    if isinstance(source, int):
+        return f"webcam {source + 1}"
+    for c in cameras:
+        if c["url"] == source:
+            return c["name"]
+    return hide_password(source) if "://" in source else os.path.basename(source)
+
+
+def no_picture_help(source):
+    if isinstance(source, int):
+        return ("Close other apps using the camera (Zoom, Teams, Camera) and check Windows Settings > "
+                "Privacy > Camera lets desktop apps use it.")
+    if source.startswith("http"):
+        return ("Check the phone and this PC are on the same Wi-Fi, the IP Webcam app is running "
+                "(Start server), and the address opens in a browser.")
+    return "Check the IP address, username and password, and that RTSP is turned on in the camera's settings."
+
+
+def open_source(source):
+    if isinstance(source, int):
+        return cv2.VideoCapture(source, cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY)
+    return cv2.VideoCapture(source, cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 8000,
+                                                     cv2.CAP_PROP_READ_TIMEOUT_MSEC, 8000])
+
+
+class Latest:
+    """Reads a live camera on its own thread and keeps only the newest frame, so a detector slower
+    than the camera shows what is happening now instead of falling further behind. Reconnects
+    by itself when the connection drops."""
+
+    def __init__(self, source):
+        self.source, self.frame, self.lost, self.alive = source, None, False, True
+        self.lock = threading.Lock()
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def loop(self):
+        cap = open_source(self.source)
+        while self.alive:
+            ok, f = cap.read() if cap.isOpened() else (False, None)
+            if ok:
+                self.lost = False
+                with self.lock:
+                    self.frame = f
                 continue
-            t0 = time.time()
-            ok, img = cap.read()
-            if not ok:
-                self.status.emit("Finished. Open another video or press Play to restart.")
-                break
-            frame, st = eng.process(img)
-            if self.rec_path:
-                if self.writer is None:
-                    self.writer = cv2.VideoWriter(self.rec_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, frame.shape[1::-1])
-                self.writer.write(frame)
-            elif self.writer is not None:
-                self.writer.release()
-                self.writer = None
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            self.frame.emit(QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format_RGB888).copy(), st)
-            self.msleep(max(0, int((1 / fps - (time.time() - t0)) * 1000)))   # no faster than real time
+            self.lost = True
+            cap.release()
+            time.sleep(2)
+            if self.alive:
+                cap = open_source(self.source)
         cap.release()
+
+    def take(self):
+        with self.lock:
+            f, self.frame = self.frame, None
+        return f
+
+
+class Probe(QThread):
+    done = Signal(str)
+
+    def __init__(self, url):
+        super().__init__()
+        self.url = url
+
+    def run(self):
+        cap = open_source(self.url)
+        ok, f = cap.read() if cap.isOpened() else (False, None)
+        cap.release()
+        self.done.emit(f"Connected: {f.shape[1]}x{f.shape[0]} picture." if ok else
+                       f"No picture. {no_picture_help(self.url)}")
+
+
+class AddCamera(QDialog):
+    """Add a phone (IP Webcam app), a CCTV camera / recorder (RTSP) or any stream link."""
+    KINDS = [("phone", "Phone"), ("cctv", "CCTV camera"), ("link", "Other link")]
+    HELP = {
+        "phone": "1. Install the free <b>IP Webcam</b> app on an Android phone.<br>2. Connect the phone to the "
+                 "same Wi-Fi as this PC.<br>3. In the app tap <b>Start server</b> and type the IP it shows "
+                 "(like 192.168.1.23) below.",
+        "cctv": "Most CCTV cameras and recorders (NVR/DVR) stream over <b>RTSP</b>. Use the camera's IP "
+                "address and the username and password you log in to it with. Pick the brand to fill in "
+                "the stream path. The password is saved on this PC only.",
+        "link": "Paste any stream address: <b>rtsp://</b>, <b>http://</b> (MJPEG), or a video file path. "
+                "Example: rtsp://admin:password@192.168.1.64:554/stream1",
+    }
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Add a camera")
+        self.setMinimumWidth(520)
+        self.kind, self.probe = "phone", None
+        v = QVBoxLayout(self)
+        v.setContentsMargins(22, 20, 22, 20)
+        v.setSpacing(12)
+        v.addWidget(QLabel("Add a camera", objectName="section"))
+        seg = QWidget(objectName="seg")
+        hb = QHBoxLayout(seg)
+        hb.setContentsMargins(0, 0, 0, 0)
+        hb.setSpacing(0)
+        grp, self.kind_btn = QButtonGroup(seg), {}
+        for k, label in self.KINDS:
+            b = self.kind_btn[k] = QPushButton(label, checkable=True)
+            b.clicked.connect(lambda _=False, k=k: self.set_kind(k))
+            grp.addButton(b)
+            hb.addWidget(b)
+        v.addWidget(seg)
+        self.help = QLabel(objectName="hint", wordWrap=True, textFormat=Qt.RichText)
+        v.addWidget(self.help)
+        self.form = QFormLayout()
+        self.form.setSpacing(8)
+        self.f = {k: QLineEdit() for k in ("name", "ip", "port", "user", "password", "path", "link")}
+        self.f["password"].setEchoMode(QLineEdit.Password)
+        self.brand = QComboBox()
+        self.brand.addItems(BRANDS)
+        self.brand.currentTextChanged.connect(lambda b: (self.f["path"].setText(BRANDS[b]), self.refresh()))
+        self.f["path"].setText(BRANDS["Hikvision"])
+        for w in self.f.values():
+            w.textChanged.connect(self.refresh)
+        rows = [("Name", self.f["name"]), ("IP address", self.f["ip"]), ("Port", self.f["port"]),
+                ("Username", self.f["user"]), ("Password", self.f["password"]), ("Brand", self.brand),
+                ("Stream path", self.f["path"]), ("Address", self.f["link"])]
+        for label, w in rows:
+            self.form.addRow(QLabel(label, objectName="title"), w)
+        v.addLayout(self.form)
+        self.preview = QLabel(objectName="hint", wordWrap=True)
+        self.result = QLabel(objectName="hint", wordWrap=True)
+        v.addWidget(self.preview)
+        v.addWidget(self.result)
+        bar = QHBoxLayout()
+        self.btn_test = QPushButton("Test connection", clicked=self.test)
+        bar.addWidget(self.btn_test)
+        bar.addStretch()
+        bar.addWidget(QPushButton("Cancel", clicked=self.reject))
+        self.btn_ok = QPushButton("Save and play", clicked=self.accept, default=True)
+        bar.addWidget(self.btn_ok)
+        v.addLayout(bar)
+        self.set_kind("phone")
+
+    def set_kind(self, kind):
+        self.kind = kind
+        self.kind_btn[kind].setChecked(True)
+        show = {"phone": {"name", "ip", "port"}, "cctv": {"name", "ip", "port", "user", "password", "brand", "path"},
+                "link": {"name", "link"}}[kind]
+        for i, key in enumerate(("name", "ip", "port", "user", "password", "brand", "path", "link")):
+            self.form.setRowVisible(i, key in show)
+        self.f["port"].setPlaceholderText("8080" if kind == "phone" else "554")
+        self.f["ip"].setPlaceholderText("192.168.1.23" if kind == "phone" else "192.168.1.64")
+        self.f["name"].setPlaceholderText({"phone": "Phone camera", "cctv": "Front door", "link": "My stream"}[kind])
+        self.help.setText(self.HELP[kind])
+        self.result.setText("")
+        self.refresh()
+
+    def url(self):
+        f = {k: w.text() for k, w in self.f.items()}
+        if self.kind == "link":
+            return f["link"].strip()
+        return camera_url(self.kind, f["ip"], f["port"].strip(), f["user"], f["password"], f["path"])
+
+    def name(self):
+        return self.f["name"].text().strip() or self.f["name"].placeholderText()
+
+    def refresh(self):
+        ready = bool(self.f["link"].text().strip() if self.kind == "link" else self.f["ip"].text().strip())
+        self.preview.setText(f"Will connect to:  {hide_password(self.url())}" if ready else "")
+        self.btn_ok.setEnabled(ready)
+        self.btn_test.setEnabled(ready)
+
+    def test(self):
+        self.result.setText("Testing… (up to 8 seconds)")
+        self.btn_test.setEnabled(False)
+        self.probe = Probe(self.url())
+        self.probe.done.connect(lambda msg: (self.result.setText(msg), self.btn_test.setEnabled(True)))
+        self.probe.start()
 
 
 # ---------------------------------------------------------------- window
@@ -590,7 +843,10 @@ class Studio(QMainWindow):
         bar.addWidget(QLabel("Motion Studio", objectName="brand"))
         bar.addStretch()
         self.btn_open = QPushButton("Open video", clicked=self.open_file)
-        self.btn_cam = QPushButton("Webcam", clicked=lambda: self.start(0))
+        self.btn_cam = QPushButton("Camera ▾")
+        self.cam_menu = QMenu(self)
+        self.cam_menu.aboutToShow.connect(self.fill_camera_menu)
+        self.btn_cam.setMenu(self.cam_menu)
         self.btn_play = QPushButton("Pause", clicked=self.toggle_pause, enabled=False)
         self.btn_rec = QPushButton("Record", checkable=True, clicked=self.toggle_record, enabled=False)
         for b in (self.btn_open, self.btn_cam, self.btn_play, self.btn_rec):
@@ -815,7 +1071,7 @@ class Studio(QMainWindow):
         self.changed()
 
     def reset(self):
-        fresh = Settings()
+        fresh = Settings(cameras=self.s.cameras)   # resetting settings doesn't forget saved cameras
         for k in fresh.__dataclass_fields__:
             setattr(self.s, k, getattr(fresh, k))
         self.apply_theme(fresh.theme)
@@ -825,6 +1081,28 @@ class Studio(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Open video", "", "Videos (*.mp4 *.avi *.mov *.mkv *.webm);;All files (*)")
         if path:
             self.start(path)
+
+    def fill_camera_menu(self):
+        m = self.cam_menu
+        m.clear()
+        for i, label in enumerate(("Webcam (built-in)", "Webcam 2 (USB)", "Webcam 3 (USB)")):
+            m.addAction(label, lambda i=i: self.start(i))
+        m.addSeparator()
+        for c in self.s.cameras:
+            m.addAction(c["name"], lambda c=c: self.start(c["url"]))
+        m.addAction("Add phone or CCTV camera…", self.add_camera)
+        if self.s.cameras:
+            forget = m.addMenu("Forget a camera")
+            for c in self.s.cameras:
+                forget.addAction(c["name"], lambda c=c: (self.s.cameras.remove(c), self.changed()))
+
+    def add_camera(self):
+        d = AddCamera(self)
+        if d.exec():
+            cam = {"name": d.name(), "url": d.url()}
+            self.s.cameras = [c for c in self.s.cameras if c["name"] != cam["name"]] + [cam]
+            self.changed()
+            self.start(cam["url"])
 
     def start(self, source):
         if self.worker:
@@ -845,8 +1123,8 @@ class Studio(QMainWindow):
         self.stage.show_image(img)
         self.lamp_go.set(st["moving"])
         self.lamp_stop.set(st["still"])
-        self.info.setText(f"{st['things']} thing{'s' * (st['things'] != 1)} on screen   ·   {st['parts']} parts grouped   ·   {st['fps']:.1f} fps")
-        name = "webcam" if self.source == 0 else os.path.basename(str(self.source))
+        self.info.setText(f"{st['things']} thing{'s' * (st['things'] != 1)} on screen   ·   {st['parts']} part{'s' * (st['parts'] != 1)} grouped   ·   {st['fps']:.1f} fps")
+        name = describe(self.source, self.s.cameras)
         self.status.setText(f"Playing {name}" + ("   ·   recording" if self.btn_rec.isChecked() else ""))
 
     def on_finished(self):

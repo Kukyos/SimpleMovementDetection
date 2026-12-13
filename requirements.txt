@@ -1,3 +1,6 @@
 ultralytics
 opencv-python
 numpy
+PySide6
+transformers
+# for an NVIDIA GPU, install torch + torchvision with CUDA first: https://pytorch.org/get-started/locally/

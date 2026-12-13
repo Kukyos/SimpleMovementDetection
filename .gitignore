@@ -12,3 +12,4 @@ dist/
 settings.json
 studio.ico
 *.spec
+release/

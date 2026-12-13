@@ -55,6 +55,7 @@ class Settings:
     color_still: str = "#f38ba8"
     color_idle: str = "#9399b2"
     theme: str = "Catppuccin Mocha"  # app look only
+    cameras: list = dataclasses.field(default_factory=list)   # saved network cameras: {name, url}
 
     @classmethod
     def load(cls, path):
