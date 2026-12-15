@@ -79,6 +79,11 @@ python motion_v5.py clip.mp4        # no app, just a video window (q quits)
 | Only show things once they move | Settings → Boxes → **Only things that moved** |
 | Make it less jumpy | Raise **Movement needed** and **Stop delay** |
 | Change the look | Settings → **Look** → pick a theme |
+| Watch only part of the picture (v6) | Drag a box on the video. Only things inside it count; the rest is dimmed. **Clear zone** removes it |
+| See what moved and when (v6) | The event list under the video. Every event also goes to `events.csv` in **Videos\Motion Studio** (**Open saved folder**) |
+| Keep a clip of every movement (v6) | Settings → Saving → **Save clips**: 3 s before it starts to 3 s after it stops |
+| Make it faster (v6) | Settings → Speed → **Find things every** 2 or 3 frames (about twice as fast at 3) |
+| Run without a graphics card (v6) | Settings → Speed → turn off **Use graphics card** |
 
 **Webcam not showing anything?** Close other apps that use the camera (Zoom, Teams, the Camera
 app), then check **Windows Settings → Privacy & security → Camera →** *Let desktop apps access your
@@ -196,6 +201,7 @@ Each upgrade is a separate file and a git tag, so older versions stay runnable f
 | v3 | `motion_v3.py` | Boxes everything from the first frame. Things entering from the edge are moving at once. |
 | v4 | `motion_v4.py` + `motion_studio.py` | Depth meter, connected parts grouped, desktop app with webcam, phone and CCTV input. |
 | v5 | `motion_v5.py` + `studio_v5.py` | Same app without PyTorch: models on ONNX Runtime + DirectML (any DX12 GPU), own tracker. 210 MB installer instead of a 4 GB folder. |
+| v6 | `motion_v6.py` + `engine_v6.py` + `studio_v6/` | New window in Rust (Rune) with the Python engine as a child process, no Qt. Small movements (talking, blinking), zones drawn on the video, event log (`events.csv`), clips of every movement, GPU on/off switch, detector every N frames (crossing clip: 8 → 20 fps at every 3rd frame). |
 
 **v4 vs v5, measured with `bench_versions.py`:**
 
@@ -226,6 +232,12 @@ because of CUDA). The app's own `.py` files are not frozen: they run from `dist\
 after a code change `.\build_studio.ps1 -CodeOnly` updates the build in under a second. A full rebuild
 is only needed when a library changes. `MotionStudio.exe --check` loads every model once and writes
 `check.log` listing every failure.
+
+**Run v6:** `cd studio_v6 && cargo run --release` (finds `.venv5` itself; or set `MOTION_PYTHON`).
+`.venv5\Scripts\python motion_v6.py --check` and `.venv5\Scripts\python engine_v6.py --check` test the
+engine (zone, coasting, clips, event log, no Qt loaded); `cargo test` in `studio_v6/` tests the window's
+zone maths and presets. macOS/Linux: the window builds there, and the engine runs on the processor
+with `pip install onnxruntime` instead of `onnxruntime-directml` (untested).
 
 **Tests (no model or camera needed):** `python test_v4.py` (grouping), `python test_studio.py`
 (camera addresses), `python test_v3.py`, `python test_mover.py`, `python test_tracker.py`.

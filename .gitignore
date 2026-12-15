@@ -15,3 +15,4 @@ studio.ico
 release/
 .venv5/
 build/
+studio_v6/target/
