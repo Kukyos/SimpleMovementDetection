@@ -136,7 +136,7 @@ class Engine(motion_v5.Engine):
     def __init__(self, settings, fps=30.0):
         super().__init__(settings, fps)
         self.prev, self.diff, self.scale = None, None, 1.0
-        self.seen, self.was, self.events = [], {}, []
+        self.seen, self.everything, self.was, self.events = [], [], {}, []
 
     def model(self, key):
         fresh = key not in self.models
@@ -153,6 +153,7 @@ class Engine(motion_v5.Engine):
             out = coast(m, last)
         else:
             out = m.last = self.detect(m, img, A, imgsz)
+        self.everything += out
         out = [it for it in out if in_zone(it["box"], s.zone, w, h)]
         self.seen += out
         return out
@@ -177,8 +178,11 @@ class Engine(motion_v5.Engine):
 
     def process(self, img, show_width=960):
         Net.use_gpu = self.s.gpu
-        self.seen = []
+        self.seen, self.everything = [], []
         frame, st = self.process_v6(img, show_width)
+        # v4 keeps moving things out of the camera-shake estimate using only the boxes it was given;
+        # with a zone that would let a train outside the zone count as the camera moving
+        self.moved = np.array([it["box"] for it in self.everything if it["state"] is not None]).reshape(-1, 4)
         self.events = []
         for it in self.seen:
             key, now = (it["person"], it["tid"]), it["state"]

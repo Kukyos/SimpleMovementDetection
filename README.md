@@ -203,6 +203,20 @@ Each upgrade is a separate file and a git tag, so older versions stay runnable f
 | v5 | `motion_v5.py` + `studio_v5.py` | Same app without PyTorch: models on ONNX Runtime + DirectML (any DX12 GPU), own tracker. 210 MB installer instead of a 4 GB folder. |
 | v6 | `motion_v6.py` + `engine_v6.py` + `studio_v6/` | New window in Rust (Rune) with the Python engine as a child process, no Qt. Small movements (talking, blinking), zones drawn on the video, event log (`events.csv`), clips of every movement, GPU on/off switch, detector every N frames (crossing clip: 8 → 20 fps at every 3rd frame). |
 
+**v6 on MOT20-02** (crowd, first 600 frames, Crowd preset, RTX 4060 laptop; `eval_v6.py`):
+
+| | detect every frame | detect every 3rd frame |
+|---|---|---|
+| speed | 6.0 fps | **13.2 fps** |
+| tracker MOTA | 0.491 | 0.480 |
+| ID switches | 305 | 221 |
+| moving/standing, balanced accuracy | 0.85 | 0.84 |
+| walking people called MOVING | 94% | 93% |
+| standing people left alone | 75% | 76% |
+
+Balanced accuracy counts walkers and standers equally, so calling everyone MOVING scores 0.50. MOTA
+here uses greedy matching and no ignore regions, so it reads a little below the official tool.
+
 **v4 vs v5, measured with `bench_versions.py`:**
 
 | | v4 (PyTorch) | v5 (ONNX Runtime) |
