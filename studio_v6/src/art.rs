@@ -62,7 +62,7 @@ impl Art {
         }
     }
     fn tag(&mut self, x: f32, y: f32, s: &str, c: Color) { // label chip above a box
-        let w = 6.5 * s.chars().count() as f32 + 10.0;
+        let w = 7.4 * s.chars().count() as f32 + 10.0; // bold caps at 10.5 px
         self.rrect([x, y - 16.0, w, 15.0], 3.0, c);
         self.labels.push(Label { x: x + 5.0, y: y - 15.5, s: s.into(), c: Color::srgb(0x12121a), size: 10.5, right: false });
     }

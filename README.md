@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon.png" width="96" alt="Motion Studio icon"></p>
+
 <h1 align="center">Motion Studio</h1>
 
 <p align="center">
@@ -30,26 +32,21 @@
 
 ## The app
 
-<p align="center"><img src="docs/media/app.png" width="900" alt="Motion Studio window: video on the left, settings on the right"></p>
+<p align="center"><img src="docs/studio_v6.png" width="900" alt="Motion Studio window: video with boxes, GO/STOP lamps and event log on the left, settings on the right"></p>
 
 Every setting changes the video **while it plays**, and every setting that isn't obvious has a small
-animated picture showing what it does. Nine themes are built in: Catppuccin, Dracula, Tokyo Night,
-GitHub, One Dark, Nord and Gruvbox.
-
-<p align="center">
-  <img src="docs/media/settings.png" width="330" alt="Settings with animated explanations">
-  &nbsp;&nbsp;
-  <img src="docs/media/themes.png" width="330" alt="Theme picker">
-</p>
+animated picture showing what it does. Four presets (**Street**, **Laptop**, **Close-up**, **Crowd**)
+set everything up for a kind of scene in one click. Nine themes are built in: Catppuccin, Dracula,
+Tokyo Night, GitHub, One Dark, Nord and Gruvbox.
 
 ## Get it
 
 **Windows app (easiest)**
 
-1. Download **`MotionStudio-v5-setup.exe`** (210 MB) from the [latest release](https://github.com/Kukyos/SimpleMovementDetection/releases/latest).
+1. Download **`MotionStudio-v6-setup.exe`** (213 MB) from the [latest release](https://github.com/Kukyos/SimpleMovementDetection/releases/latest).
 2. Run it. It installs for your user only, so no administrator password is needed, and adds Motion
    Studio to the Start menu. Windows may say "Windows protected your PC" because the app isn't signed:
-   click **More info → Run anyway**.
+   click **More info → Run anyway**. Already have v5? The v6 installer replaces it.
 3. Uninstall any time from **Settings → Apps**.
 
 Needs Windows 10/11 (64-bit). Any **DirectX 12 graphics card** makes it fast: NVIDIA, AMD or Intel.
@@ -60,11 +57,14 @@ seconds to start while the models load.
 **From source (any OS)**
 
 ```
-pip install numpy opencv-python PySide6-Essentials onnxruntime-directml   # v5: no PyTorch
-python export_onnx.py               # once, needs the v4 requirements (requirements.txt) to export the models
-python studio_v5.py                 # the app
-python motion_v5.py clip.mp4        # no app, just a video window (q quits)
+pip install numpy opencv-python onnxruntime-directml   # the engine (onnxruntime on macOS/Linux)
+python export_onnx.py                # once, needs the v4 requirements (requirements.txt) to export the models
+cd studio_v6 && cargo run --release  # the v6 app (needs Rust); it starts the Python engine itself
+python motion_v6.py clip.mp4         # no app, just a video window (q quits)
 ```
+
+The window looks for `.venv5\Scripts\python.exe` in the project, else `MOTION_PYTHON`, else `python`.
+The v5 Qt app still runs with `pip install PySide6-Essentials` and `python studio_v5.py`.
 
 ## How to use
 
@@ -78,6 +78,7 @@ python motion_v5.py clip.mp4        # no app, just a video window (q quits)
 | See every wheel and plate separately | Settings → Connected parts → turn off **Group parts into one thing** |
 | Only show things once they move | Settings → Boxes → **Only things that moved** |
 | Make it less jumpy | Raise **Movement needed** and **Stop delay** |
+| Set up for a kind of scene | Settings → **Preset**: Street, Laptop (webcam demo), Close-up (talking and blinking count), Crowd |
 | Change the look | Settings → **Look** → pick a theme |
 | Watch only part of the picture (v6) | Drag a box on the video. Only things inside it count; the rest is dimmed. **Clear zone** removes it |
 | See what moved and when (v6) | The event list under the video. Every event also goes to `events.csv` in **Videos\Motion Studio** (**Open saved folder**) |
@@ -92,9 +93,7 @@ camera* is on. A USB webcam plugged in after the app started is still found: jus
 ## Connect cameras
 
 Pick **Camera ▾ → Add phone or CCTV camera…**, fill in the form, press **Test connection**, then
-**Save and play**. Saved cameras stay in the Camera menu.
-
-<p align="center"><img src="docs/media/add_camera.png" width="420" alt="Add a camera dialog"></p>
+**Add and connect**. Saved cameras stay in the Camera menu (**✕** forgets one).
 
 ### Phone as a camera (IP Webcam)
 
@@ -129,7 +128,7 @@ by default), that the PC is on the **same network**, and that the username and p
 For cameras at another site, use a VPN rather than exposing RTSP to the internet.
 
 Saved cameras, passwords included, are stored on this PC only, in plain text in
-`%LOCALAPPDATA%\MotionStudio\settings.json`. Use a camera account that can only watch, not change settings.
+`%APPDATA%\MotionStudio6\settings.json`. Use a camera account that can only watch, not change settings.
 
 ## How it works
 
@@ -235,6 +234,14 @@ is ignored (on a still camera it made fixed things drift into "moving").
 <details>
 <summary>Developer notes: building, tests, files</summary>
 
+**Build the Windows app (v6):** `.\build_v6.ps1` (needs `.venv5` from `build_v5.ps1`, Rust, and
+`models\onnx`). It builds the Rust window, freezes the engine with PyInstaller into `MotionEngine.exe`,
+puts both in `dist\v6\MotionStudio\`, runs `MotionEngine.exe --check`, and makes
+`release\MotionStudio-v6-setup.exe` (`studio_v6.iss`). The engine's `.py` files run from the `app`
+folder beside it, so `.\build_v6.ps1 -CodeOnly` pushes engine changes in seconds. The icon is
+`assets/icon.ico` (`python assets/make_icon.py assets/icon` redraws it); `studio_v6/build.rs` embeds it
+and the version from `Cargo.toml` into the exe.
+
 **Build the Windows app (v5):** `python export_onnx.py` once (needs the v4 environment), then
 `.\build_v5.ps1`. It makes a torch-free `.venv5`, builds `dist\v5\MotionStudio\` and the installer
 `release\MotionStudio-v5-setup.exe` in about 1.5 minutes. `.\build_v5.ps1 -CodeOnly` copies code changes
@@ -263,7 +270,8 @@ python motion_v3.py clip.mp4                                  # v3
 python motion_v4.py rtsp://user:pass@192.168.1.64/stream1     # v4 works on camera addresses too
 ```
 
-**Files:** `motion_studio.py` (app) · `studio_launcher.py` (exe entry) · `motion_v4.py` (depth, grouping,
+**Files:** `studio_v6/` (v6 window, Rust) · `engine_v6.py` (v6 engine process) · `engine_launcher.py`
+(`MotionEngine.exe` entry) · `motion_v6.py` · `motion_v5.py` (ONNX models, tracker) · `motion_studio.py` (v4 app) · `studio_launcher.py` (exe entry) · `motion_v4.py` (depth, grouping,
 `Settings`) · `motion_v3.py` · `motion_yolo.py` (v2: movement rules, camera fix) · `motion.py` (v1) ·
 `get_datasets.py`, `data_report.py`, `movement_eval.py` (data and accuracy).
 </details>

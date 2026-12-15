@@ -2,7 +2,8 @@
 //! Python v5 engine, started as a child process (`engine_v6.py`): settings and commands go to its
 //! stdin as JSON lines, finished frames (RGBA) and stats come back on its stdout.
 //!
-//! `cargo run` from `studio_v6/`. Python: `MOTION_PYTHON`, else `<project>/.venv5/Scripts/python.exe`
+//! Installed: runs `MotionEngine.exe` beside this exe (build_v6.ps1). From source: `cargo run` from
+//! `studio_v6/`. Python: `MOTION_PYTHON`, else `<project>/.venv5/Scripts/python.exe`
 //! (`.venv5/bin/python3` on macOS/Linux), else `python` on PATH. On macOS/Linux the engine needs
 //! `onnxruntime` instead of `onnxruntime-directml` and runs on the processor.
 
@@ -114,11 +115,11 @@ const PRESETS: &[(&str, &str, &str)] = &[
     // Street. Auto detail upscales the webcam to 1280 and cut body outlines flat across the head;
     // camera fix off because a person filling the frame was read as the camera moving; at 50%
     // pose change a seated person turning their head never counted as moving.
-    ("Laptop demo", "One or two people close to a laptop webcam. People only, outlined at the webcam's own size, and small gestures count as moving.",
+    ("Laptop", "One or two people close to a laptop webcam. People only, outlined at the webcam's own size, and small gestures count as moving.",
      r##"{"objects": false, "imgsz": 640, "camera_fix": false, "shape_change": 0.2}"##),
-    // Laptop demo + the v6 small-motion check. On the laptop clips a still person measured 0-0.04%
+    // Laptop + the v6 small-motion check. On the laptop clips a still person measured 0-0.04%
     // of the picture changing inside their outline, talking or fidgeting 0.1-1%+.
-    ("Webcam close-up", "Laptop demo, plus small movements: talking, blinking and hand moves count as moving.",
+    ("Close-up", "Laptop, plus small movements: talking, blinking and hand moves count as moving.",
      r##"{"objects": false, "imgsz": 640, "camera_fix": false, "shape_change": 0.2, "fine_motion": true}"##),
     ("Crowd", "Stations and busy squares. People only, at full detail to catch small and far people.",
      r##"{"objects": false, "imgsz": 1920}"##),
@@ -303,12 +304,25 @@ fn init() -> App {
     }
 }
 
+/// The installed app: `MotionEngine.exe` (the frozen Python engine) next to this exe.
+fn bundled_engine() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "MotionEngine.exe" } else { "MotionEngine" };
+    std::env::current_exe().ok()?.parent().map(|d| d.join(name)).filter(|p| p.is_file())
+}
+
 fn setup(s: &mut App, waker: Waker) {
-    let root = project_root();
     let log = std::fs::File::create(s.cfg_path.with_file_name("engine.log")).ok();
-    let mut cmd = Command::new(python(&root));
-    cmd.arg("-u").arg(root.join("engine_v6.py")).current_dir(&root)
-        .stdin(Stdio::piped()).stdout(Stdio::piped())
+    let bundled = bundled_engine();
+    let mut cmd = match &bundled {
+        Some(exe) => { let mut c = Command::new(exe); c.current_dir(exe.parent().unwrap()); c }
+        None => {
+            let root = project_root();
+            let mut c = Command::new(python(&root));
+            c.arg("-u").arg(root.join("engine_v6.py")).current_dir(&root);
+            c
+        }
+    };
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped())
         .stderr(log.map(Stdio::from).unwrap_or(Stdio::null()));
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
@@ -322,6 +336,7 @@ fn setup(s: &mut App, waker: Waker) {
                 s.open(path.into()); // `motion-studio clip.mp4`, or a video dropped on the .exe
             }
         }
+        Err(e) if bundled.is_some() => s.status = format!("Couldn't start MotionEngine.exe ({e}). Reinstalling Motion Studio should fix it."),
         Err(e) => s.status = format!("Couldn't start the engine ({e}). Set MOTION_PYTHON to the v5 Python."),
     }
 }
@@ -708,7 +723,7 @@ fn view(s: &App, _cx: &mut Cx<App>) -> El {
             let _ = std::fs::create_dir_all(&s.folder);
             let _ = tx.open_path(&s.folder);
         }).build(k));
-    let mut log = col().key("events").gap(2.0).h(84.0).min_h(0.0).scroll(ScrollSpec::default());
+    let mut log = col().key("events").gap(2.0).h(80.0).min_h(0.0).scroll(ScrollSpec::default());
     if s.events.is_empty() {
         log = log.child(text("Events show up here: what started moving or stopped, and when.").font(type_::LABEL).color(muted));
     }
@@ -719,6 +734,7 @@ fn view(s: &App, _cx: &mut Cx<App>) -> El {
             .child(text(what.clone()).font(type_::MONO_CAPTION).color(col_)));
     }
 
+    let log = col().px(space::S3).py(space::S2).radius(radius::MD).fill(hex(c[VIDEO])).border(1.0, hex(c[LINE])).child(log);
     left = left.child(stage).child(readout).child(zone_bar).child(log)
         .child(text(s.status.clone()).key("status").font(type_::BODY).color(muted));
 
@@ -836,6 +852,8 @@ fn setting(s: &App, k: &'static Kit, c: &[&str; 12], p: &art::Pal, key: &'static
 }
 
 fn main() {
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1); // assets/icon.ico, embedded by build.rs
     rune::run(AppSpec { setup: Some(setup), poll: Some(poll), ..AppSpec::new("Motion Studio", (1280.0, 760.0), init, view) });
 }
 
